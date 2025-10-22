@@ -1,0 +1,25 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+env/
+venv/
+
+# Test and coverage output
+.pytest_cache/
+.mypy_cache/
+coverage.xml
+.coverage*
+
+# Local data/cache directories
+offline/
+tmp/
+*.sqlite
+*.db-journal
+
+# OS-specific
+.DS_Store
+Thumbs.db

@@ -1,0 +1,31 @@
+# IPO Analyzer default configuration
+
+data:
+  db_path: "db/ipo.db"
+  start_year: 2010
+  horizons_trading_days: [20, 30, 60, 90]
+  default_horizon: 20
+  base_price: "first_trade_open"
+  delayed_aggregation_days: 5
+
+sources:
+  jp:
+    base_url: "https://www.ipokiso.com/company/{year}.html"
+  jp_alt:
+    base_url: "https://96ut.com/ipo"
+  us:
+    base_url: "https://www.iposcoop.com/ipo-calendar/"
+
+market:
+  jp_index: "^N225"
+  us_index: "^IXIC"
+  vix: "^VIX"
+
+scrape:
+  sleep_seconds: 1.2
+  user_agent: "Mozilla/5.0 (IPO-Analyzer/0.1)"
+  timeout: 20
+
+export:
+  out_dir: "export"
+  csv_encoding: "utf-8-sig"
