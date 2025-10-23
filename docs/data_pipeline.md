@@ -11,6 +11,11 @@ The ETL pipeline ingests IPO fundamentals, market context, and pricing data, the
 - Derive implied market cap and offering ratio (OR) when enough detail exists
 - Persist to `ipo_issue` via upsert keyed on `country='JP'` and `ipo_date`+`name`
 - Secondary source: [96ut IPO](https://96ut.com/ipo/) list + detail pages fill upcoming listings when the primary site is delayed/offline. Parsed fields include planned listing date, total shares, OR, expected proceeds, and implied market cap.
+- 96ut detail fetch now captures BB期間ラベルや仮条件レンジを正規化し、仮条件更新
+  の有無を `raw_payload` に保持するため差分検知が容易。
+- ipokiso/96ut から取得したHTMLは SHA-256 ハッシュとスナップショットパスを
+  `raw_payload` に記録。ハッシュ変化でレイアウト崩れを早期検知し、必要に応じて
+  `offline/` スナップショットを更新する。
 
 ### US IPO Scraper (IPOScoop)
 - Parse calendar listings for name, ticker, market, offer range, shares, IPO date
@@ -24,11 +29,15 @@ The ETL pipeline ingests IPO fundamentals, market context, and pricing data, the
 - Store to `prices` keyed by `(country, ticker, date)`
 - Apply base price rule: use first trading day with a print; choose open price
 - Handle early data gaps by delaying aggregation start by default +5 trading days
+- Persist a CSV snapshot per `(country, ticker)` to `config.data.price_cache_dir` so
+  offline runs can reuse the most recent download.
 
 ### Market Factors
 - Fetch weekly returns for `^N225` (JP) and `^IXIC` (US)
 - Capture `^VIX` level and compute N225 20-day realized volatility as JP volatility proxy
 - Persist into `market_factors` on date basis
+- Cache the computed indicators to `config.data.market_cache_dir` to keep the DB
+  current when Yahoo finance endpoints are unreachable.
 
 ### Calendar Aggregations
 - Compute same-day and same-week IPO counts per country
@@ -45,6 +54,8 @@ The ETL pipeline ingests IPO fundamentals, market context, and pricing data, the
 - **User Agent:** `Mozilla/5.0 (IPO-Analyzer/0.1)`
 - **Timeout:** 20 s for HTTP requests
 - **Caching:** Store raw HTML hash to detect content changes; optional local file caching for repeated runs
+- **HTML Snapshots:** 成功したHTTP応答は `config.scrape.html_cache_dir` に保存され、
+  `offline/` 配下からのフォールバック回数はETLサマリーへ記録する。
 - **Error Handling:** Log source URL, response status, and parsing exceptions; skip and continue (retry later)
 
 ## Update Workflow

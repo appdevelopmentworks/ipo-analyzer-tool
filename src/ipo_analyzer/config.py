@@ -31,6 +31,8 @@ class DataConfig:
     default_horizon: int
     base_price: str
     delayed_aggregation_days: int = 5
+    price_cache_dir: pathlib.Path | None = None
+    market_cache_dir: pathlib.Path | None = None
 
 
 @dataclass
@@ -45,6 +47,8 @@ class ScrapeConfig:
     sleep_seconds: float
     user_agent: str
     timeout: int
+    html_cache_dir: pathlib.Path | None = None
+    require_online: bool = False
 
 
 @dataclass
@@ -90,6 +94,10 @@ def _parse_sources(raw: dict) -> SourcesConfig:
 def _parse_data(raw: dict) -> DataConfig:
     db_path = pathlib.Path(raw.get("db_path", "db/ipo.db"))
     horizons = raw.get("horizons_trading_days", [20, 30, 60, 90])
+    price_cache_dir_raw = raw.get("price_cache_dir")
+    market_cache_dir_raw = raw.get("market_cache_dir")
+    price_cache_dir = pathlib.Path(price_cache_dir_raw).expanduser() if price_cache_dir_raw else None
+    market_cache_dir = pathlib.Path(market_cache_dir_raw).expanduser() if market_cache_dir_raw else None
     return DataConfig(
         db_path=db_path,
         start_year=int(raw.get("start_year", 2010)),
@@ -97,6 +105,8 @@ def _parse_data(raw: dict) -> DataConfig:
         default_horizon=int(raw.get("default_horizon", 20)),
         base_price=raw.get("base_price", "first_trade_open"),
         delayed_aggregation_days=int(raw.get("delayed_aggregation_days", 5)),
+        price_cache_dir=price_cache_dir,
+        market_cache_dir=market_cache_dir,
     )
 
 
@@ -109,10 +119,16 @@ def _parse_market(raw: dict) -> MarketConfig:
 
 
 def _parse_scrape(raw: dict) -> ScrapeConfig:
+    html_cache_raw = raw.get("html_cache_dir")
+    html_cache_dir = (
+        pathlib.Path(html_cache_raw).expanduser() if html_cache_raw else None
+    )
     return ScrapeConfig(
         sleep_seconds=float(raw.get("sleep_seconds", 1.2)),
         user_agent=raw.get("user_agent", "Mozilla/5.0 (IPO-Analyzer/0.1)"),
         timeout=int(raw.get("timeout", 20)),
+        html_cache_dir=html_cache_dir,
+        require_online=bool(raw.get("require_online", False)),
     )
 
 

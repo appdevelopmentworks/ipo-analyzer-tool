@@ -20,6 +20,8 @@ class IPOIssueRecord:
     lead_mgr: str | None = None
     offer_price: float | None = None
     first_price: float | None = None
+    price_range_low: float | None = None
+    price_range_high: float | None = None
     gap: float | None = None
     shares_offered: int | None = None
     gross_proceeds: float | None = None
@@ -43,8 +45,12 @@ class IPOIssueRecord:
             "ipo_date": self.ipo_date.isoformat(),
             "lead_mgr": self.lead_mgr,
             "mgr_list_json": self.raw_payload.get("mgr_list_json"),
-            "price_range_low": self.raw_payload.get("price_range_low"),
-            "price_range_high": self.raw_payload.get("price_range_high"),
+            "price_range_low": self.price_range_low
+            if self.price_range_low is not None
+            else self.raw_payload.get("price_range_low"),
+            "price_range_high": self.price_range_high
+            if self.price_range_high is not None
+            else self.raw_payload.get("price_range_high"),
             "offer_price": self.offer_price,
             "first_price": self.first_price,
             "gap": self.gap,

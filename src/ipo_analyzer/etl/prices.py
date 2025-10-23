@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import pathlib
 from dataclasses import dataclass, field
-from typing import Iterable, List
+from typing import List
 
 import pandas as pd
 import yfinance as yf
@@ -34,8 +35,11 @@ class PriceUpdateResult:
 class PriceUpdater:
     """Downloads and stores IPO price history."""
 
-    def __init__(self, db_path) -> None:
+    def __init__(self, db_path, cache_dir: pathlib.Path | None = None) -> None:
         self._db_path = db_path
+        self._cache_dir = cache_dir
+        if self._cache_dir:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
 
     def load_targets(self) -> List[PriceTarget]:
         sql = (
@@ -59,12 +63,25 @@ class PriceUpdater:
             logger.info("No price targets found; skipping price download.")
             return result
         for target in targets:
+            cache_used = False
             try:
                 df = self._download_prices(target)
             except Exception as exc:  # pragma: no cover - network dependent
-                result.add_note(f"Price download failed for {target.ticker}: {exc}")
-                logger.exception("Price download failed for %s", target.ticker)
-                continue
+                cached = self._load_from_cache(target)
+                if cached is None:
+                    result.add_note(f"Price download failed for {target.ticker}: {exc}")
+                    logger.exception("Price download failed for %s", target.ticker)
+                    continue
+                df = cached
+                cache_used = True
+                result.add_note(
+                    f"Price download failed for {target.ticker}; used cached snapshot."
+                )
+                logger.warning(
+                    "Using cached prices for %s due to download failure", target.ticker
+                )
+            if not cache_used:
+                self._store_in_cache(target, df)
             rows_written = self._persist_prices(target, df)
             result.rows += rows_written
             logger.debug("%s rows written for %s", rows_written, target.ticker)
@@ -72,14 +89,110 @@ class PriceUpdater:
 
     def _download_prices(self, target: PriceTarget) -> pd.DataFrame:
         start = target.start_date.isoformat()
-        data = yf.download(target.ticker, start=start, auto_adjust=False, progress=False)
-        if data.empty:
-            raise RuntimeError("Empty price dataset")
-        return data
+        attempts = []
+        for symbol in self._candidate_symbols(target):
+            try:
+                data = yf.download(
+                    symbol,
+                    start=start,
+                    auto_adjust=False,
+                    progress=False,
+                )
+            except Exception as exc:  # pragma: no cover - network dependent
+                attempts.append(f"{symbol} ({exc})")
+                continue
+            if not data.empty:
+                if symbol != target.ticker:
+                    logger.info(
+                        "Price download for %s succeeded using symbol %s",
+                        target.ticker,
+                        symbol,
+                    )
+                return data
+            attempts.append(f"{symbol} (empty)")
+        raise RuntimeError(
+            "Empty price dataset"
+            + (f"; tried: {', '.join(attempts)}" if attempts else "")
+        )
+
+    def _candidate_symbols(self, target: PriceTarget) -> List[str]:
+        ticker = (target.ticker or "").strip()
+        symbols: List[str] = []
+
+        if not ticker:
+            return symbols
+
+        if target.country.upper() == "JP":
+            base = ticker.replace(".T", "").replace(".JP", "")
+            symbols.extend([f"{base}.T", f"{base}.JP"])
+        elif target.country.upper() == "US":
+            symbols.append(ticker.upper())
+        symbols.append(ticker)
+
+        unique: List[str] = []
+        seen: set[str] = set()
+        for symbol in symbols:
+            normalized = symbol.strip()
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            unique.append(normalized)
+        return unique
+
+    def _cache_path(self, target: PriceTarget) -> pathlib.Path | None:
+        if not self._cache_dir:
+            return None
+        safe_ticker = target.ticker.replace("/", "_").replace("\\", "_")
+        return self._cache_dir / f"{target.country}_{safe_ticker}.csv"
+
+    def _load_from_cache(self, target: PriceTarget) -> pd.DataFrame | None:
+        path = self._cache_path(target)
+        if not path or not path.exists():
+            return None
+        try:
+            df = pd.read_csv(path, index_col=0, parse_dates=True)
+            if df.empty:
+                return None
+            if not df.index.name:
+                df.index.name = "Date"
+            return df
+        except Exception:  # pragma: no cover - depends on local file state
+            logger.exception("Failed to load cached prices for %s", target.ticker)
+            return None
+
+    def _store_in_cache(self, target: PriceTarget, df: pd.DataFrame) -> None:
+        path = self._cache_path(target)
+        if not path:
+            return
+        try:
+            if not df.index.name:
+                df = df.copy()
+                df.index.name = "Date"
+            df.to_csv(path)
+        except Exception:  # pragma: no cover - depends on filesystem state
+            logger.exception("Failed to store cached prices for %s", target.ticker)
 
     def _persist_prices(self, target: PriceTarget, df: pd.DataFrame) -> int:
         df = df.reset_index()
-        df["Date"] = pd.to_datetime(df["Date"]).dt.date
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = [
+                "_".join([part for part in col if part]).strip("_") or "value"
+                for col in df.columns
+            ]
+        base_columns = ["Adj Close", "Close", "Open", "High", "Low", "Volume"]
+        normalized_columns = {col.lower(): col for col in df.columns}
+        for base in base_columns:
+            if base in df.columns:
+                continue
+            matches = [
+                col
+                for col in df.columns
+                if col.lower().startswith(base.lower())
+            ]
+            if matches:
+                df[base] = df[matches[0]]
+        date_column = next((col for col in df.columns if "date" in str(col).lower()), df.columns[0])
+        df["Date"] = pd.to_datetime(df[date_column]).dt.date
 
         rows: List[dict] = []
         for _, row in df.iterrows():

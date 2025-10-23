@@ -10,6 +10,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from selectolax.parser import HTMLParser
 
 from ..common import IPOIssueRecord
+from ..http import HttpResponseMeta
 from ..parse_utils import (
     clean_text,
     parse_date,
@@ -90,6 +91,9 @@ class JPIssueScraper(BaseIssueScraper):
 
             encoding = getattr(response, "apparent_encoding", None) or response.encoding or "utf-8"
             text = response.content.decode(encoding, errors="ignore")
+            listing_meta: HttpResponseMeta | None = getattr(
+                response, "ipoclient_meta", None
+            )
             tree = HTMLParser(text)
             tables = tree.css("table")
             if not tables:
@@ -137,6 +141,7 @@ class JPIssueScraper(BaseIssueScraper):
                         detail_entry,
                         raw_entry,
                         source_url=url,
+                        listing_meta=listing_meta,
                     )
                     if record:
                         records.append(record)
@@ -218,6 +223,7 @@ class JPIssueScraper(BaseIssueScraper):
         detail_raw: Dict[str, str],
         *,
         source_url: str,
+        listing_meta: HttpResponseMeta | None,
     ) -> Optional[IPOIssueRecord]:
         name = name_entry.get("name")
         if not name:
@@ -239,10 +245,24 @@ class JPIssueScraper(BaseIssueScraper):
         raw_payload: Dict[str, object] = {**detail_entry, **detail_raw, **name_entry}
         if price_low is not None:
             raw_payload["price_range_low_value"] = price_low
+            raw_payload.setdefault("price_range_low", price_low)
         if price_band_high is not None:
             raw_payload["price_range_high_value"] = price_band_high
+            raw_payload.setdefault("price_range_high", price_band_high)
         if gap_ratio is not None:
             raw_payload["gap_ratio"] = gap_ratio
+
+        raw_html_hash: str | None = None
+        if listing_meta:
+            raw_html_hash = listing_meta.content_hash
+            raw_payload["listing_html_hash"] = listing_meta.content_hash
+            raw_payload["listing_source"] = (
+                "offline" if listing_meta.from_offline else "network"
+            )
+            if listing_meta.snapshot_path:
+                raw_payload["listing_snapshot_path"] = str(listing_meta.snapshot_path)
+        if raw_html_hash:
+            raw_payload["raw_html_hash"] = raw_html_hash
 
         return IPOIssueRecord(
             country=self.country,
@@ -253,6 +273,8 @@ class JPIssueScraper(BaseIssueScraper):
             lead_mgr=detail_entry.get("lead_mgr"),
             offer_price=parse_float(detail_entry.get("offer_price")),
             first_price=parse_float(detail_entry.get("first_price")),
+            price_range_low=price_low,
+            price_range_high=price_band_high,
             gap=gap_ratio,
             shares_offered=parse_int(detail_entry.get("shares_offered")),
             gross_proceeds=yen_to_billion(detail_entry.get("gross_proceeds")),

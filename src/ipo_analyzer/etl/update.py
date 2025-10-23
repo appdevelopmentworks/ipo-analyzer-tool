@@ -34,8 +34,10 @@ def run_update(config: AppConfig) -> UpdateSummary:
         user_agent=config.scrape.user_agent,
         timeout=config.scrape.timeout,
         sleep_seconds=config.scrape.sleep_seconds,
+        html_cache_dir=config.scrape.html_cache_dir,
+        require_online=config.scrape.require_online,
     )
-
+    offline_hits_snapshot = 0
     jp_base_url = config.sources.jp.base_url
     us_base_url = config.sources.us.base_url
 
@@ -95,9 +97,13 @@ def run_update(config: AppConfig) -> UpdateSummary:
                 summary.us_issues += written
                 logger.info("Persisted %s US issues", written)
     finally:
+        offline_hits_snapshot = http_client.offline_hits
         http_client.close()
 
-        price_result = PriceUpdater(config.data.db_path).update()
+        price_result = PriceUpdater(
+            config.data.db_path,
+            cache_dir=config.data.price_cache_dir,
+        ).update()
         logger.info("Price rows written: %s", price_result.rows)
         summary.price_updates = price_result.rows
         for note in price_result.notes:
@@ -108,11 +114,17 @@ def run_update(config: AppConfig) -> UpdateSummary:
             config.market.jp_index,
             config.market.us_index,
             config.market.vix,
+            cache_dir=config.data.market_cache_dir,
         ).update()
         logger.info("Market factor rows written: %s", market_result.rows)
         summary.market_updates = market_result.rows
         for note in market_result.notes:
             summary.add_note(note)
+
+        if offline_hits_snapshot:
+            summary.add_note(
+                f"HTTP offline snapshots used: {offline_hits_snapshot}"
+            )
 
     return summary
 

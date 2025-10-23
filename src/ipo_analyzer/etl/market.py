@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import pathlib
 from dataclasses import dataclass, field
 from typing import Dict, List
 
@@ -27,11 +28,22 @@ class MarketUpdateResult:
 class MarketFactorsUpdater:
     """Fetches index/VIX data and stores derived metrics."""
 
-    def __init__(self, db_path, jp_index: str, us_index: str, vix_symbol: str) -> None:
+    def __init__(
+        self,
+        db_path,
+        jp_index: str,
+        us_index: str,
+        vix_symbol: str,
+        *,
+        cache_dir: pathlib.Path | None = None,
+    ) -> None:
         self._db_path = db_path
         self._jp_index = jp_index
         self._us_index = us_index
         self._vix_symbol = vix_symbol
+        self._cache_dir = cache_dir
+        if self._cache_dir:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
 
     def update(self, start_date: dt.date | None = None) -> MarketUpdateResult:
         result = MarketUpdateResult()
@@ -43,18 +55,35 @@ class MarketFactorsUpdater:
             self._us_index,
             self._vix_symbol,
         )
+        df = None
         try:
             data = self._download_market_data(start)
         except Exception as exc:  # pragma: no cover - network dependent
-            result.add_note(f"Market data download failed: {exc}")
-            logger.exception("Market data download failed")
-            return result
+            cached = self._load_from_cache()
+            if cached is None:
+                result.add_note(f"Market data download failed: {exc}")
+                logger.exception("Market data download failed")
+                return result
+            df = cached
+            result.add_note("Market data download failed; used cached snapshot.")
+            logger.warning("Using cached market factors due to download failure")
 
-        df = self._compute_metrics(data)
-        if df.empty:
-            result.add_note("Market data frame empty after processing")
-            logger.warning("Market data frame empty after processing")
-            return result
+        if df is None:
+            df = self._compute_metrics(data)
+            if df.empty:
+                cached = self._load_from_cache()
+                if cached is not None:
+                    result.add_note(
+                        "Market data frame empty after processing; used cached snapshot."
+                    )
+                    logger.warning("Computed market data empty; falling back to cache")
+                    df = cached
+                else:
+                    result.add_note("Market data frame empty after processing")
+                    logger.warning("Market data frame empty after processing")
+                    return result
+            else:
+                self._store_in_cache(df)
 
         rows_written = self._persist(df)
         result.rows += rows_written
@@ -146,3 +175,35 @@ class MarketFactorsUpdater:
         with get_connection(self._db_path) as connection:
             connection.executemany(sql, rows)
         return len(rows)
+
+    def _cache_path(self) -> pathlib.Path | None:
+        if not self._cache_dir:
+            return None
+        parts = [self._jp_index, self._us_index, self._vix_symbol]
+        safe = "_".join(part.replace("/", "_").replace("^", "") or "idx" for part in parts)
+        return self._cache_dir / f"market_{safe}.csv"
+
+    def _load_from_cache(self) -> pd.DataFrame | None:
+        path = self._cache_path()
+        if not path or not path.exists():
+            return None
+        try:
+            df = pd.read_csv(path, index_col=0, parse_dates=True)
+            if df.empty:
+                return None
+            df.index = pd.to_datetime(df.index).date
+            return df
+        except Exception:  # pragma: no cover - depends on local file state
+            logger.exception("Failed to load cached market factors")
+            return None
+
+    def _store_in_cache(self, df: pd.DataFrame) -> None:
+        path = self._cache_path()
+        if not path:
+            return
+        try:
+            temp = df.copy()
+            temp.index.name = "date"
+            temp.to_csv(path)
+        except Exception:  # pragma: no cover - depends on filesystem state
+            logger.exception("Failed to store cached market factors")

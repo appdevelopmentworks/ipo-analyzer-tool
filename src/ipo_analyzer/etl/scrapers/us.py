@@ -158,6 +158,8 @@ class USIssueScraper(BaseIssueScraper):
             lead_mgr=data.get("lead_mgr"),
             offer_price=parse_float(data.get("offer_price")),
             first_price=parse_float(data.get("first_price")),
+            price_range_low=price_low,
+            price_range_high=price_high,
             shares_offered=shares,
             gross_proceeds=parse_float(data.get("gross_proceeds")),
             implied_mktcap=None,

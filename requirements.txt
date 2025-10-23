@@ -4,3 +4,5 @@ requests>=2.31
 selectolax>=0.3.16
 yfinance>=0.2.38
 pandas>=2.2
+pytest>=7.4
+pyqtgraph>=0.13

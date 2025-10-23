@@ -40,6 +40,8 @@
 
 ## Localization & Formatting
 - Maintain translation dictionary for static strings; dynamic labels read from config/locale files
+- Translator実装: `src/ipo_analyzer/ui/i18n/` に `ja.py` を配置し、`get_translator()`
+  でキーを解決する。テンプレート文字列は `.format` プレースホルダを利用。
 - Currency formatting: JPY (no decimals) vs USD (two decimals); display currency unit per value
 - Dates in `YYYY-MM-DD`; localize textual labels (e.g., sector names) when possible
 
@@ -56,6 +58,9 @@
 ## モックアップ実装
 - `src/ipo_analyzer/app.py` から起動できる PySide6 モックアップを用意。
 - モダンなダークテーマとカード型レイアウトでダッシュボード/スクリーナー/詳細/バックテストを配置。
-- 日本語UIテキストは `src/ipo_analyzer/ui/main_window.py` 内で定義。実装着手時はここをベースにウィジェットを差し替え、翻訳リソースへ移行する。
-- 「データ更新」ボタンは `run_update` を呼び出すスタブを接続済み。現状は同期実行なので、実データ連携時はワーカースレッド化を検討する。
+- 日本語UIテキストは `src/ipo_analyzer/ui/i18n/ja.py` の辞書で管理し、`get_translator()`
+  経由で読み出す。追加言語は同パッケージへモジュール追加する。
+- 「データ更新」ボタンは `run_update` を呼び出し、完了時にダッシュボード／スクリーン
+  ／バックテスト表示を再描画する。実データ連携時はローディング表示の改善と
+  ワーカースレッド化を検討する。
 - ルートの `run_ui.py` を使えば `python run_ui.py` でモックが起動するように `src/` をパスへ追加しています。

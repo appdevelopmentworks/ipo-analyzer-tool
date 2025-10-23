@@ -9,6 +9,7 @@ from typing import Dict, Iterable, List, Optional
 from selectolax.parser import HTMLParser
 
 from ..common import IPOIssueRecord
+from ..http import HttpResponseMeta
 from ..parse_utils import (
     clean_text,
     parse_float,
@@ -42,6 +43,9 @@ class JPIssueScraper96ut(BaseIssueScraper):
 
         encoding = getattr(response, "apparent_encoding", None) or response.encoding or "utf-8"
         text = response.content.decode(encoding, errors="ignore")
+        listing_meta: HttpResponseMeta | None = getattr(
+            response, "ipoclient_meta", None
+        )
         tree = HTMLParser(text)
 
         table = self._find_listing_table(tree)
@@ -55,7 +59,7 @@ class JPIssueScraper96ut(BaseIssueScraper):
         records: List[IPOIssueRecord] = []
         for row in rows:
             try:
-                record = self._build_record(headers, row)
+                record = self._build_record(headers, row, listing_meta)
             except Exception as exc:  # pragma: no cover - HTML variance
                 logger.debug("Skipping 96ut row due to parsing error: %s", exc, exc_info=True)
                 continue
@@ -75,7 +79,9 @@ class JPIssueScraper96ut(BaseIssueScraper):
                 return table
         return None
 
-    def _build_record(self, headers: List[str], row) -> Optional[IPOIssueRecord]:
+    def _build_record(
+        self, headers: List[str], row, listing_meta: HttpResponseMeta | None
+    ) -> Optional[IPOIssueRecord]:
         cells = row.css("td")
         if len(cells) < len(headers):
             return None
@@ -84,7 +90,7 @@ class JPIssueScraper96ut(BaseIssueScraper):
         row_data: Dict[str, str] = dict(zip(headers, values))
 
         detail_url = self._extract_detail_url(row)
-        detail_data = self._fetch_detail(detail_url) if detail_url else {}
+        detail_data, detail_meta = self._fetch_detail(detail_url) if detail_url else ({}, None)
 
         ipo_date = self._parse_listing_date(
             detail_data.get("上場予定日") or detail_data.get("上場日") or row_data.get("上場日")
@@ -103,14 +109,52 @@ class JPIssueScraper96ut(BaseIssueScraper):
         implied_mktcap = yen_to_billion(detail_data.get("時価総額"))
         shares_offered = self._parse_shares(detail_data.get("公募株式数"))
 
+        bb_label = (
+            detail_data.get("BB期間")
+            or detail_data.get("ブックビル期間")
+            or detail_data.get("ブックビルディング期間")
+        )
+        bb_start, bb_end = self._parse_bb_period(bb_label)
+
         raw_payload: Dict[str, object] = {
             "list_row": row_data,
             "detail_fields": detail_data,
         }
         if price_range_low is not None:
+            raw_payload["price_range_low"] = price_range_low
+        if price_range_high is not None:
+            raw_payload["price_range_high"] = price_range_high
+        if bb_label:
+            raw_payload["bookbuild_period_label"] = bb_label
+        if bb_start or bb_end:
+            raw_payload["bookbuild_period"] = {
+                "start": bb_start.isoformat() if bb_start else None,
+                "end": bb_end.isoformat() if bb_end else None,
+            }
+        if detail_data.get("仮条件更新"):
+            raw_payload["price_band_update_status"] = detail_data.get("仮条件更新")
+        if price_range_low is not None:
             raw_payload["price_range_low_value"] = price_range_low
         if price_range_high is not None:
             raw_payload["price_range_high_value"] = price_range_high
+
+        if listing_meta:
+            raw_payload["listing_html_hash"] = listing_meta.content_hash
+            raw_payload["listing_source"] = (
+                "offline" if listing_meta.from_offline else "network"
+            )
+            if listing_meta.snapshot_path:
+                raw_payload["listing_snapshot_path"] = str(listing_meta.snapshot_path)
+
+        if detail_meta:
+            raw_payload["detail_html_hash"] = detail_meta.content_hash
+            if detail_meta.snapshot_path:
+                raw_payload["detail_snapshot_path"] = str(detail_meta.snapshot_path)
+        raw_html_hash = (
+            detail_meta.content_hash if detail_meta else listing_meta.content_hash if listing_meta else None
+        )
+        if raw_html_hash:
+            raw_payload["raw_html_hash"] = raw_html_hash
 
         return IPOIssueRecord(
             country=self.country,
@@ -120,6 +164,8 @@ class JPIssueScraper96ut(BaseIssueScraper):
             ipo_date=ipo_date,
             offer_price=offer_price,
             first_price=self._parse_price(detail_data.get("初値")),
+            price_range_low=price_range_low,
+            price_range_high=price_range_high,
             shares_offered=shares_offered,
             gross_proceeds=gross_proceeds,
             implied_mktcap=implied_mktcap,
@@ -137,18 +183,21 @@ class JPIssueScraper96ut(BaseIssueScraper):
             return f"https:{href}"
         return href
 
-    def _fetch_detail(self, url: Optional[str]) -> Dict[str, str]:
+    def _fetch_detail(
+        self, url: Optional[str]
+    ) -> tuple[Dict[str, str], HttpResponseMeta | None]:
         if not url:
-            return {}
+            return {}, None
         try:
             response = self.http.get(url)
         except Exception as exc:  # pragma: no cover - network dependent
             logger.debug("Failed to fetch 96ut detail %s: %s", url, exc)
-            return {}
+            return {}, None
 
         encoding = getattr(response, "apparent_encoding", None) or response.encoding or "utf-8"
         text = response.content.decode(encoding, errors="ignore")
         tree = HTMLParser(text)
+        detail_meta: HttpResponseMeta | None = getattr(response, "ipoclient_meta", None)
 
         data: Dict[str, str] = {}
         for table in tree.css("table"):
@@ -161,7 +210,7 @@ class JPIssueScraper96ut(BaseIssueScraper):
                 value = clean_text(value_cell.text(separator=" "))
                 if key:
                     data[key] = value
-        return data
+        return data, detail_meta
 
     def _parse_listing_date(self, value: Optional[str]) -> Optional[dt.date]:
         if not value:
@@ -212,3 +261,40 @@ class JPIssueScraper96ut(BaseIssueScraper):
             return None
         shares = parse_int(value)
         return shares if shares and shares > 0 else None
+
+    def _parse_bb_period(
+        self, value: Optional[str]
+    ) -> tuple[Optional[dt.date], Optional[dt.date]]:
+        if not value:
+            return (None, None)
+        text = clean_text(value).replace("〜", "~").replace("～", "~")
+        parts = [part.strip() for part in text.split("~") if part.strip()]
+        if not parts:
+            return (None, None)
+        start = self._parse_bb_date_token(parts[0])
+        end = self._parse_bb_date_token(parts[1]) if len(parts) > 1 else None
+        return (start, end)
+
+    def _parse_bb_date_token(self, token: str) -> Optional[dt.date]:
+        cleaned = (
+            token.replace("年", "/")
+            .replace("月", "/")
+            .replace("日", "")
+            .replace("-", "/")
+        )
+        segments = [seg for seg in cleaned.split("/") if seg]
+        try:
+            if len(segments) == 3:
+                year, month, day = map(int, segments)
+            elif len(segments) == 2:
+                month, day = map(int, segments)
+                year = dt.date.today().year
+                candidate = dt.date(year, month, day)
+                if candidate < dt.date.today() - dt.timedelta(days=200):
+                    year += 1
+                return dt.date(year, month, day)
+            else:
+                return None
+            return dt.date(year, month, day)
+        except ValueError:
+            return None

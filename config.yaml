@@ -7,6 +7,8 @@ data:
   default_horizon: 20
   base_price: "first_trade_open"
   delayed_aggregation_days: 5
+  price_cache_dir: "tmp/cache/prices"
+  market_cache_dir: "tmp/cache/market"
 
 sources:
   jp:
@@ -25,6 +27,8 @@ scrape:
   sleep_seconds: 1.2
   user_agent: "Mozilla/5.0 (IPO-Analyzer/0.1)"
   timeout: 20
+  html_cache_dir: "tmp/cache/html"
+  require_online: false
 
 export:
   out_dir: "export"
