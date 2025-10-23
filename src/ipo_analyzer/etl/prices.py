@@ -7,6 +7,7 @@ import logging
 import pathlib
 from dataclasses import dataclass, field
 from typing import List
+import numbers
 
 import pandas as pd
 import yfinance as yf
@@ -196,17 +197,39 @@ class PriceUpdater:
 
         rows: List[dict] = []
         for _, row in df.iterrows():
+            close_value = row.get("Close")
+            if pd.isna(close_value):
+                continue
+            open_value = row.get("Open")
+            high_value = row.get("High")
+            low_value = row.get("Low")
+            adj_close_value = row.get("Adj Close", close_value)
+            volume_value = row.get("Volume", 0)
+
+            if pd.isna(open_value) or (isinstance(open_value, numbers.Real) and open_value == 0):
+                open_value = close_value
+            if pd.isna(high_value) or (isinstance(high_value, numbers.Real) and high_value == 0):
+                high_value = close_value
+            if pd.isna(low_value) or (isinstance(low_value, numbers.Real) and low_value == 0):
+                low_value = close_value
+            if pd.isna(adj_close_value) or (
+                isinstance(adj_close_value, numbers.Real) and adj_close_value == 0
+            ):
+                adj_close_value = close_value
+            if pd.isna(volume_value):
+                volume_value = 0
+
             rows.append(
                 {
                     "country": target.country,
                     "ticker": target.ticker,
                     "date": row["Date"].isoformat(),
-                    "adj_close": float(row.get("Adj Close", row["Close"])),
-                    "close": float(row["Close"]),
-                    "open": float(row["Open"]),
-                    "high": float(row["High"]),
-                    "low": float(row["Low"]),
-                    "volume": int(row.get("Volume", 0)),
+                    "adj_close": float(adj_close_value),
+                    "close": float(close_value),
+                    "open": float(open_value),
+                    "high": float(high_value),
+                    "low": float(low_value),
+                    "volume": int(volume_value),
                 }
             )
 

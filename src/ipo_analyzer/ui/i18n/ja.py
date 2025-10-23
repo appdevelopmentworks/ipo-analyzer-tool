@@ -76,6 +76,7 @@ STRINGS = {
     "backtest.results.win_rate": "勝率: {value}",
     "backtest.results.max_drawdown": "最大ドローダウン: {value}",
     "backtest.results.sample_size": "サンプル数: {value}",
+    "messages.backtest.empty": "指定条件で計算できるサンプルがありません。",
     "messages.update_failed.title": "更新失敗",
     "messages.update_success.title": "更新完了",
     "messages.update.running": "更新を実行しています...",

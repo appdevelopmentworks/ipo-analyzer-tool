@@ -76,6 +76,7 @@ STRINGS = {
     "backtest.results.win_rate": "Win rate: {value}",
     "backtest.results.max_drawdown": "Max drawdown: {value}",
     "backtest.results.sample_size": "Samples: {value}",
+    "messages.backtest.empty": "No samples available for the selected criteria.",
     "messages.update_failed.title": "Update Failed",
     "messages.update_success.title": "Update Complete",
     "messages.update.running": "Running update...",

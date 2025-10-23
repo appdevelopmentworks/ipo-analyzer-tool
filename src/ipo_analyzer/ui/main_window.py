@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 import pathlib
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from . import style
 from .i18n import get_translator
+from ..analytics import BacktestService
 from ..config import load_config
 from ..database import get_connection
 from ..etl.update import run_update
@@ -78,6 +80,10 @@ class MainWindow(QMainWindow):
         self.resize(1280, 800)
 
         self._config = load_config()
+        self._backtest_service = BacktestService(
+            self._config.data.db_path,
+            base_price_type=self._config.data.base_price,
+        )
         self._language_actions: dict[str, QAction] = {}
         self._update_thread: Optional[QThread] = None
         self._update_worker: Optional[UpdateWorker] = None
@@ -371,7 +377,7 @@ class MainWindow(QMainWindow):
     def _fetch_ipo_rows(self, *, limit: int) -> List[dict]:
         db_path = self._config.data.db_path
         query = (
-            "SELECT name, ticker, country, market, ipo_date, gross_proceeds, or_ratio, "
+            "SELECT id, name, ticker, country, market, ipo_date, gross_proceeds, or_ratio, "
             "lockup_term_days, lockup_condition, gap, shares_offered, offer_price, first_price, "
             "price_range_low, price_range_high, lead_mgr, source_url "
             "FROM ipo_issue ORDER BY ipo_date DESC LIMIT ?"
@@ -955,11 +961,20 @@ class MainWindow(QMainWindow):
         if not country:
             return None
         db_path = self._config.data.db_path
+        issue_id = record.get("id")
+        query = (
+            "SELECT gap FROM ipo_issue WHERE country = ? AND gap IS NOT NULL"
+        )
+        params = [country]
+        if issue_id:
+            query += " ORDER BY ABS(julianday(ipo_date) - (SELECT julianday(ipo_date) FROM ipo_issue WHERE id = ?)) ASC LIMIT 50"
+            params.append(issue_id)
+        else:
+            query += " ORDER BY ipo_date DESC LIMIT 100"
+
         with get_connection(db_path, readonly=True) as connection:
-            rows = connection.execute(
-                "SELECT gap FROM ipo_issue WHERE country = ? AND gap IS NOT NULL ORDER BY ipo_date DESC LIMIT 100",
-                (country,),
-            ).fetchall()
+            rows = connection.execute(query, params).fetchall()
+
         gaps = [row["gap"] for row in rows if row["gap"] is not None]
         if not gaps:
             return None
@@ -1019,55 +1034,75 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         return widget
 
-    def _calculate_backtest_metrics(self) -> dict | None:
-        db_path = self._config.data.db_path
-        start_date = (dt.date.today() - dt.timedelta(days=365 * 3)).isoformat()
-        with get_connection(db_path, readonly=True) as connection:
-            row = connection.execute(
-                """
-                SELECT
-                    COUNT(*) AS cnt,
-                    AVG(gap) AS avg_gap,
-                    SUM(CASE WHEN gap > 0 THEN 1 ELSE 0 END) AS winners,
-                    MIN(gap) AS min_gap
-                FROM ipo_issue
-                WHERE gap IS NOT NULL AND offer_price IS NOT NULL AND ipo_date >= ?
-                """,
-                (start_date,),
-            ).fetchone()
-        if not row or row["cnt"] == 0:
-            return None
-        win_rate = row["winners"] / row["cnt"] if row["winners"] is not None else None
-        return {
-            "count": row["cnt"],
-            "avg_return": row["avg_gap"],
-            "win_rate": win_rate,
-            "max_drawdown": row["min_gap"],
-        }
-
     def _refresh_backtest_summary(self) -> None:
         if not self._backtest_labels:
             return
-        metrics = self._calculate_backtest_metrics()
+        metrics = self._load_latest_backtest_metrics()
         if not metrics:
-            self._backtest_labels["avg_return"].setText(
-                self._("backtest.results.avg_return", value="-")
+            result = self._backtest_service.run(
+                horizon_days=self._config.data.default_horizon,
+                filters={},
             )
-            self._backtest_labels["win_rate"].setText(
-                self._("backtest.results.win_rate", value="-")
-            )
-            self._backtest_labels["max_drawdown"].setText(
-                self._("backtest.results.max_drawdown", value="-")
-            )
-            self._backtest_labels["sample_size"].setText(
-                self._("backtest.results.sample_size", value=0)
+            metrics = {
+                **result.metrics,
+                "sample_size": result.sample_size,
+            }
+        self._update_backtest_labels(metrics)
+
+    def handle_backtest_run(self) -> None:
+        filters: dict[str, str] = {}
+        if self._current_detail_record:
+            issue_id = self._current_detail_record.get("id")
+            if issue_id:
+                filters["issue_id"] = str(issue_id)
+            country = self._current_detail_record.get("country")
+            if country:
+                filters.setdefault("country", country)
+        result = self._backtest_service.run(
+            horizon_days=self._config.data.default_horizon,
+            filters=filters,
+        )
+        metrics = {
+            **result.metrics,
+            "sample_size": result.sample_size,
+        }
+        if result.sample_size == 0:
+            QMessageBox.information(
+                self,
+                self._("messages.backtest.title"),
+                self._("messages.backtest.empty"),
             )
             return
+        self._update_backtest_labels(metrics)
+        message_lines = [
+            self._(
+                "backtest.results.avg_return",
+                value=self._format_percent(metrics.get("avg_return"), signed=True),
+            ),
+            self._(
+                "backtest.results.win_rate",
+                value=self._format_percent(metrics.get("win_rate"), signed=False),
+            ),
+            self._(
+                "backtest.results.max_drawdown",
+                value=self._format_percent(metrics.get("max_drawdown"), signed=True),
+            ),
+            self._(
+                "backtest.results.sample_size",
+                value=metrics.get("sample_size", 0),
+            ),
+        ]
+        QMessageBox.information(
+            self,
+            self._("messages.backtest.title"),
+            "\n".join(message_lines),
+        )
 
+    def _update_backtest_labels(self, metrics: dict) -> None:
         avg_return = self._format_percent(metrics.get("avg_return"), signed=True)
         win_rate = self._format_percent(metrics.get("win_rate"), signed=False)
         max_drawdown = self._format_percent(metrics.get("max_drawdown"), signed=True)
-        count = metrics.get("count", 0)
+        count = metrics.get("sample_size", 0)
 
         self._backtest_labels["avg_return"].setText(
             self._("backtest.results.avg_return", value=avg_return)
@@ -1082,13 +1117,21 @@ class MainWindow(QMainWindow):
             self._("backtest.results.sample_size", value=count)
         )
 
-    def handle_backtest_run(self) -> None:
-        self._refresh_backtest_summary()
-        QMessageBox.information(
-            self,
-            self._("messages.backtest.title"),
-            self._("messages.backtest.body"),
-        )
+    def _load_latest_backtest_metrics(self) -> Optional[dict]:
+        db_path = self._config.data.db_path
+        with get_connection(db_path, readonly=True) as connection:
+            row = connection.execute(
+                "SELECT metrics_json FROM backtests ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            data = json.loads(row["metrics_json"])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        metrics = data.get("metrics", {})
+        metrics["sample_size"] = data.get("sample_size", 0)
+        return metrics
 
     def handle_update(self) -> None:
         if self._update_thread and self._update_thread.isRunning():

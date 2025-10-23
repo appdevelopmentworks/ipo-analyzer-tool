@@ -78,6 +78,9 @@ class UpdateSummary:
     us_issues: int = 0
     price_updates: int = 0
     market_updates: int = 0
+    calendar_updates: int = 0
+    feature_snapshots: int = 0
+    signal_updates: int = 0
     notes: List[str] = field(default_factory=list)
 
     def add_note(self, note: str) -> None:
@@ -89,6 +92,9 @@ class UpdateSummary:
         yield f"US issues processed: {self.us_issues}"
         yield f"Price rows updated: {self.price_updates}"
         yield f"Market rows updated: {self.market_updates}"
+        yield f"Calendar rows updated: {self.calendar_updates}"
+        yield f"Feature snapshots written: {self.feature_snapshots}"
+        yield f"Signals updated: {self.signal_updates}"
         if self.notes:
             yield "Notes:"
             yield from (f"  - {note}" for note in self.notes)

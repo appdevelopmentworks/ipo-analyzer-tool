@@ -9,9 +9,12 @@ from typing import Iterable
 from ..config import AppConfig, load_config
 from ..database import ensure_database
 from .common import IPOIssueRecord, UpdateSummary
+from .calendar import CalendarAggregator
+from .features import FeatureEngine
 from .http import build_http_client
 from .market import MarketFactorsUpdater
 from .prices import PriceUpdater
+from .scoring import RuleScorer
 from .scrapers import JPIssueScraper, JPIssueScraper96ut, USIssueScraper
 from .writer import IssueWriter
 
@@ -120,6 +123,25 @@ def run_update(config: AppConfig) -> UpdateSummary:
         summary.market_updates = market_result.rows
         for note in market_result.notes:
             summary.add_note(note)
+
+        calendar_result = CalendarAggregator(config.data.db_path).run()
+        summary.calendar_updates = calendar_result.rows
+
+        feature_engine = FeatureEngine(
+            config.data.db_path,
+            config.data.horizons_trading_days,
+            delayed_days=config.data.delayed_aggregation_days,
+            base_price_type=config.data.base_price,
+        )
+        feature_result = feature_engine.run()
+        summary.feature_snapshots = feature_result.snapshots_written
+
+        scorer = RuleScorer(
+            config.data.db_path,
+            base_price_type=config.data.base_price,
+        )
+        signal_result = scorer.run(feature_result.issues)
+        summary.signal_updates = signal_result.rows
 
         if offline_hits_snapshot:
             summary.add_note(

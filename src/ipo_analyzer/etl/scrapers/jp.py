@@ -313,7 +313,7 @@ class JPIssueScraper(BaseIssueScraper):
     def _parse_name_cell(text: str) -> Dict[str, Optional[str]]:
         cleaned = clean_text(text)
         ticker = None
-        match = re.search(r"（([0-9A-Za-z]+)）", cleaned)
+        match = re.search(r"[（(]([0-9A-Za-z]+)[）)]", cleaned)
         if match:
             ticker = match.group(1)
             cleaned = cleaned[: match.start()].strip()
